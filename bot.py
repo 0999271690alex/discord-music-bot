@@ -52,6 +52,8 @@ PLAYLIST_LIMIT = int(os.getenv("PLAYLIST_LIMIT", "200"))
 OPUS_BITRATE = int(os.getenv("OPUS_BITRATE", "192"))            # кбіт/с, що бот шле в Discord
 PROGRESS_INTERVAL = max(2, int(os.getenv("PROGRESS_INTERVAL", "2")))  # с між оновленнями пульта (Discord не дає частіше)
 NOTICE_TTL = 15                                              # с життя «Додано…»
+REPO_URL = os.getenv("REPO_URL", "https://github.com/0999271690alex/discord-music-bot")
+BOT_STARTED = time.time()
 
 ACCENT = 0xFF4D6D
 MUTED = 0x2B2D31
@@ -1166,7 +1168,8 @@ HELP_COMMANDS = (
     "`/queue` — показати чергу\n"
     "`/shuffle` · `/remove 3` · `/clear` — перемішати / прибрати №3 / очистити чергу\n"
     "`/nowplaying` — перенести пульт вниз чату\n"
-    "`/stop` — зупинити й вийти з каналу"
+    "`/stop` — зупинити й вийти з каналу\n"
+    "`/info` — про бота, звідки музика, код на GitHub"
 )
 HELP_TIPS = (
     "-# 💡 Бот сам вийде, якщо 5 хв нічого не грає або 1 хв у каналі нікого немає. "
@@ -1193,6 +1196,63 @@ class HelpLayout(discord.ui.LayoutView):
 @bot.tree.command(name="help", description="Як користуватись музичним ботом")
 async def help_cmd(interaction: discord.Interaction):
     await interaction.response.send_message(view=HelpLayout(), ephemeral=True)
+
+
+INFO_SOURCES = (
+    "### 🎵 Звідки музика\n"
+    "▸ **YouTube** і **YouTube Music**: відео, плейлисти й пошук за назвою\n"
+    "▸ **SoundCloud**: треки й плейлисти\n"
+    "▸ **Spotify**: трек, альбом, плейлист. Spotify шифрує звук (DRM), тому бот бере "
+    "назву й виконавця і знаходить ту саму пісню на YouTube\n"
+    "-# Просто текст у `/play` шукається на YouTube."
+)
+INFO_HOW = (
+    "### ⚙️ Як це працює\n"
+    "**yt-dlp** завантажує аудіо потоком (без збереження на диск) → **FFmpeg** декодує → "
+    "бот кодує в **Opus 192 кбіт/с** і шле в голосовий канал.\n"
+    "Нічого не записується і не зберігається: тільки черга в пам'яті, поки бот у каналі. "
+    "yt-dlp оновлюється щодня, бо YouTube часто змінює сайт."
+)
+
+
+class InfoLayout(discord.ui.LayoutView):
+    def __init__(self, client: commands.Bot):
+        super().__init__(timeout=None)
+        me = client.user
+        playing = sum(1 for p in players.values() if p.current)
+        head = (
+            f"## ℹ️ {me.name if me else 'Музичний бот'}\n"
+            "Музичний бот для Discord з одним пультом на сервер: обкладинка, живий прогрес і кнопки "
+            "в одному повідомленні, без спаму в чат.\n"
+            f"-# Серверів: **{len(client.guilds)}** · грає зараз: **{playing}** · "
+            f"онлайн з <t:{int(BOT_STARTED)}:R>"
+        )
+        top = (
+            discord.ui.Section(discord.ui.TextDisplay(head), accessory=discord.ui.Thumbnail(me.display_avatar.url))
+            if me else discord.ui.TextDisplay(head)
+        )
+        versions = (
+            f"-# 🛠️ Python {sys.version.split()[0]} · discord.py {discord.__version__} · "
+            f"yt-dlp {yt_dlp.version.__version__} · працює на Proxmox (Debian 12)"
+        )
+        self.add_item(discord.ui.Container(
+            top,
+            discord.ui.Separator(),
+            discord.ui.TextDisplay(INFO_SOURCES),
+            discord.ui.Separator(),
+            discord.ui.TextDisplay(INFO_HOW),
+            discord.ui.Separator(),
+            discord.ui.TextDisplay(versions),
+            discord.ui.ActionRow(
+                discord.ui.Button(label="Код на GitHub", emoji="💻", url=REPO_URL),
+            ),
+            accent_color=ACCENT,
+        ))
+
+
+@bot.tree.command(name="info", description="Про бота: що він уміє, звідки музика, код на GitHub")
+async def info_cmd(interaction: discord.Interaction):
+    await interaction.response.send_message(view=InfoLayout(bot), ephemeral=True)
 
 
 @bot.tree.error
