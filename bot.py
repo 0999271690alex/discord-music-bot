@@ -46,6 +46,7 @@ DEFAULT_VOLUME = int(os.getenv("DEFAULT_VOLUME", "50"))      # %
 IDLE_TIMEOUT = int(os.getenv("IDLE_TIMEOUT", "300"))         # с без треків → вихід
 ALONE_TIMEOUT = int(os.getenv("ALONE_TIMEOUT", "60"))        # с сам у каналі → вихід
 PLAYLIST_LIMIT = int(os.getenv("PLAYLIST_LIMIT", "200"))
+OPUS_BITRATE = int(os.getenv("OPUS_BITRATE", "192"))            # кбіт/с, що бот шле в Discord
 PROGRESS_INTERVAL = 10                                       # с між оновленнями пульта
 NOTICE_TTL = 15                                              # с життя «Додано…»
 
@@ -181,7 +182,7 @@ class YtdlpSource(discord.FFmpegPCMAudio):
 
     def __init__(self, url: str, seek: int = 0):
         self.downloader = subprocess.Popen(
-            [YTDLP_BIN, "-q", "--no-warnings", "--no-playlist", "-f", "bestaudio/best", "-o", "-", url],
+            [YTDLP_BIN, "-q", "--no-warnings", "--no-playlist", "-f", "bestaudio[acodec=opus]/bestaudio/best", "-o", "-", url],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -337,7 +338,10 @@ class GuildPlayer:
                 self._started = time.monotonic()
                 self._offset = float(seek or 0)
                 self._paused_at = self._paused_total = 0.0
-                vc.play(source, after=self._after)
+                vc.play(
+                    source, after=self._after, bitrate=OPUS_BITRATE,
+                    signal_type="music", expected_packet_loss=0.02,
+                )
 
                 await self.update_panel(new_track=seek is None)
                 self._ensure_progress()
