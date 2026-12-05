@@ -198,7 +198,26 @@ class YtdlpSource(discord.FFmpegPCMAudio):
             stderr=subprocess.PIPE,
         )
         options = (f"-ss {seek} " if seek else "") + FFMPEG_OPTIONS
+        self._buffer: deque[bytes] = deque()
         super().__init__(self.downloader.stdout, pipe=True, before_options="-nostdin", options=options)
+
+    def prime(self, frames: int = 25) -> bool:
+        """Блокуюче: набрати ~0.5 с аудіо ДО старту відтворення.
+
+        Інакше discord.py починає відлік одразу, перші секунди yt-dlp ще вантажить,
+        а потім плеєр «наздоганяє» пачкою пакетів, які Discord відкидає — і початок треку губиться.
+        """
+        for _ in range(frames):
+            frame = super().read()
+            if not frame:
+                break
+            self._buffer.append(frame)
+        return bool(self._buffer)
+
+    def read(self) -> bytes:
+        if self._buffer:
+            return self._buffer.popleft()
+        return super().read()
 
     def cleanup(self) -> None:
         super().cleanup()
@@ -239,6 +258,7 @@ class GuildPlayer:
         self._paused_at = 0.0
         self._paused_total = 0.0
 
+        self.loading = False
         self._seek_to: int | None = None
         self._skipped = False
         self._went_back = False
@@ -255,7 +275,7 @@ class GuildPlayer:
 
     def elapsed(self) -> float:
         if not self._started:
-            return 0
+            return self._offset
         now = self._paused_at or time.monotonic()
         return self._offset + now - self._started - self._paused_total
 
@@ -345,7 +365,28 @@ class GuildPlayer:
                 if not vc or not vc.is_connected():
                     return
 
-                source = discord.PCMVolumeTransformer(YtdlpSource(track.url, seek or 0), volume=self.volume)
+                raw = YtdlpSource(track.url, seek or 0)
+                self.loading = True
+                self._started = 0.0
+                self._offset = float(seek or 0)
+                if seek is None:
+                    await self.update_panel(new_track=True)
+                try:
+                    ready = await asyncio.to_thread(raw.prime)
+                except asyncio.CancelledError:
+                    raw.cleanup()
+                    raise
+                finally:
+                    self.loading = False
+                vc = self.vc
+                if not ready or not vc or not vc.is_connected():
+                    raw.cleanup()
+                    if not vc or not vc.is_connected():
+                        return
+                    await self._notice(f"⚠️ Не вдалося відтворити **{clean(track.title)}** — пропускаю.")
+                    self._finish_track(track, failed=True)
+                    continue
+                source = discord.PCMVolumeTransformer(raw, volume=self.volume)
                 self._started = time.monotonic()
                 self._offset = float(seek or 0)
                 self._paused_at = self._paused_total = 0.0
@@ -354,7 +395,7 @@ class GuildPlayer:
                     signal_type="music", expected_packet_loss=0.02,
                 )
 
-                await self.update_panel(new_track=seek is None)
+                await self.update_panel()
                 self._ensure_progress()
                 await self._next.wait()
 
@@ -379,7 +420,9 @@ class GuildPlayer:
             log.warning("playback error: %s", error)
         self.bot.loop.call_soon_threadsafe(self._next.set)
 
-    def _finish_track(self, track: Track) -> None:
+    def _finish_track(self, track: Track, failed: bool = False) -> None:
+        if failed:
+            self._skipped = True  # «повтор треку» не має зациклитись на битому треку
         if self._went_back:
             pass  # черга вже переставлена в previous()
         else:
@@ -635,13 +678,15 @@ class PanelLayout(discord.ui.LayoutView):
         if t is not None:
             if t.thumbnail:
                 children.append(discord.ui.MediaGallery(discord.MediaGalleryItem(t.thumbnail)))
-            head = "-# ⏸  НА ПАУЗІ" if paused else "-# 🎶  ЗАРАЗ ГРАЄ"
+            head = "-# ⏳  ЗАВАНТАЖУЮ…" if player.loading else ("-# ⏸  НА ПАУЗІ" if paused else "-# 🎶  ЗАРАЗ ГРАЄ")
             sub = " · ".join(x for x in (clean(t.uploader, 40), fmt_time(t.duration) if t.duration else "") if x)
             children.append(discord.ui.TextDisplay(f"{head}\n## {t.link}" + (f"\n{sub}" if sub else "")))
 
             elapsed = player.elapsed()
             bar = progress_bar(elapsed, t.duration)
-            if t.duration and not paused:
+            if player.loading:
+                pass
+            elif t.duration and not paused:
                 # Discord сам оновлює цю мітку щосекунди — «живий» таймер без редагувань
                 ends = int(time.time() + max(t.duration - elapsed, 0))
                 bar += f"\n-# ⏱ закінчиться <t:{ends}:R>"
