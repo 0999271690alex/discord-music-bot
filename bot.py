@@ -193,7 +193,7 @@ class YtdlpSource(discord.FFmpegPCMAudio):
         code = self.downloader.poll()
         if code is None:
             self.downloader.kill()
-        elif code != 0:
+        elif code > 0:  # від'ємний код = ми самі вбили процес (skip/stop)
             err = (self.downloader.stderr.read() or b"").decode(errors="ignore").strip()
             log.warning("yt-dlp failed (%s): %s", code, err[-300:])
         try:
