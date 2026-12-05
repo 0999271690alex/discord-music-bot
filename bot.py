@@ -567,7 +567,7 @@ class PanelView(discord.ui.View):
             return False
         return True
 
-    async def _refresh(self, interaction: discord.Interaction) -> None:
+    async def _redraw(self, interaction: discord.Interaction) -> None:
         player = get_player(interaction.guild)
         if interaction.message and player.panel and interaction.message.id == player.panel.id:
             await interaction.response.edit_message(embed=player.build_embed(), view=PanelView(player))
@@ -586,7 +586,7 @@ class PanelView(discord.ui.View):
     async def toggle_btn(self, interaction: discord.Interaction, _):
         player = get_player(interaction.guild)
         player.resume() if player.paused else player.pause()
-        await self._refresh(interaction)
+        await self._redraw(interaction)
 
     @discord.ui.button(emoji="⏭️", style=GREY, custom_id="mb:skip", row=0)
     async def skip_btn(self, interaction: discord.Interaction, _):
@@ -601,7 +601,7 @@ class PanelView(discord.ui.View):
     @discord.ui.button(emoji="🔁", style=GREY, custom_id="mb:loop", row=1)
     async def loop_btn(self, interaction: discord.Interaction, _):
         get_player(interaction.guild).cycle_loop()
-        await self._refresh(interaction)
+        await self._redraw(interaction)
 
     @discord.ui.button(emoji="🔀", style=GREY, custom_id="mb:shuffle", row=1)
     async def shuffle_btn(self, interaction: discord.Interaction, _):
@@ -610,19 +610,19 @@ class PanelView(discord.ui.View):
             await interaction.response.send_message("Нема чого перемішувати.", ephemeral=True)
             return
         player.shuffle()
-        await self._refresh(interaction)
+        await self._redraw(interaction)
 
     @discord.ui.button(emoji="🔉", style=GREY, custom_id="mb:voldown", row=1)
     async def vol_down_btn(self, interaction: discord.Interaction, _):
         player = get_player(interaction.guild)
         player.set_volume(round(player.volume - 0.1, 2))
-        await self._refresh(interaction)
+        await self._redraw(interaction)
 
     @discord.ui.button(emoji="🔊", style=GREY, custom_id="mb:volup", row=1)
     async def vol_up_btn(self, interaction: discord.Interaction, _):
         player = get_player(interaction.guild)
         player.set_volume(round(player.volume + 0.1, 2))
-        await self._refresh(interaction)
+        await self._redraw(interaction)
 
     @discord.ui.button(emoji="📜", style=GREY, custom_id="mb:queue", row=1)
     async def queue_btn(self, interaction: discord.Interaction, _):
