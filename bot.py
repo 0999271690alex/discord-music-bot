@@ -1194,6 +1194,7 @@ class HelpLayout(discord.ui.LayoutView):
 
 
 @bot.tree.command(name="help", description="Як користуватись музичним ботом")
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 async def help_cmd(interaction: discord.Interaction):
     await interaction.response.send_message(view=HelpLayout(), ephemeral=True)
 
@@ -1251,6 +1252,7 @@ class InfoLayout(discord.ui.LayoutView):
 
 
 @bot.tree.command(name="info", description="Про бота: що він уміє, звідки музика, код на GitHub")
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 async def info_cmd(interaction: discord.Interaction):
     await interaction.response.send_message(view=InfoLayout(bot), ephemeral=True)
 
