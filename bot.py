@@ -47,12 +47,12 @@ IDLE_TIMEOUT = int(os.getenv("IDLE_TIMEOUT", "300"))         # с без тре�
 ALONE_TIMEOUT = int(os.getenv("ALONE_TIMEOUT", "60"))        # с сам у каналі → вихід
 PLAYLIST_LIMIT = int(os.getenv("PLAYLIST_LIMIT", "200"))
 OPUS_BITRATE = int(os.getenv("OPUS_BITRATE", "192"))            # кбіт/с, що бот шле в Discord
-PROGRESS_INTERVAL = 5                                        # с між оновленнями пульта
+PROGRESS_INTERVAL = max(2, int(os.getenv("PROGRESS_INTERVAL", "2")))  # с між оновленнями пульта (Discord не дає частіше)
 NOTICE_TTL = 15                                              # с життя «Додано…»
 
 ACCENT = 0xFF4D6D
 MUTED = 0x2B2D31
-BAR_LEN = 24
+BAR_LEN = 30
 
 YTDL_BASE = {
     "format": "bestaudio/best",
