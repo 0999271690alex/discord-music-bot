@@ -9,6 +9,9 @@ import asyncio
 import logging
 import os
 import random
+import shutil
+import subprocess
+import sys
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -59,7 +62,6 @@ YTDL_BASE = {
     "source_address": "0.0.0.0",
     "playlistend": PLAYLIST_LIMIT,
 }
-FFMPEG_BEFORE = "-nostdin -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
 FFMPEG_OPTIONS = "-vn -loglevel error"
 
 LOOP_OFF, LOOP_TRACK, LOOP_QUEUE = range(3)
@@ -165,21 +167,39 @@ async def search_tracks(query: str, requester_id: int) -> list[Track]:
     ]
 
 
-async def resolve_stream(track: Track) -> str | None:
-    """Пряме посилання на аудіо отримуємо перед самим програванням: воно швидко протухає."""
-    def run():
-        info = ytdl(noplaylist=True).extract_info(track.url, download=False)
-        if info and "entries" in info:
-            info = next((e for e in info["entries"] if e), None)
-        return info
+YTDLP_BIN = os.path.join(os.path.dirname(sys.executable), "yt-dlp")
+if not os.path.exists(YTDLP_BIN):
+    YTDLP_BIN = shutil.which("yt-dlp") or "yt-dlp"
 
-    info = await asyncio.to_thread(run)
-    if not info or not info.get("url"):
-        return None
-    track.duration = track.duration or int(info.get("duration") or 0)
-    track.thumbnail = track.thumbnail or info.get("thumbnail") or ""
-    track.uploader = track.uploader or info.get("uploader") or ""
-    return info["url"]
+
+class YtdlpSource(discord.FFmpegPCMAudio):
+    """yt-dlp качає аудіо в stdout → ffmpeg декодує з pipe.
+
+    Пряме googlevideo-посилання у ffmpeg YouTube відхиляє (403),
+    а сам yt-dlp завантажує частинами й проходить.
+    """
+
+    def __init__(self, url: str, seek: int = 0):
+        self.downloader = subprocess.Popen(
+            [YTDLP_BIN, "-q", "--no-warnings", "--no-playlist", "-f", "bestaudio/best", "-o", "-", url],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        options = (f"-ss {seek} " if seek else "") + FFMPEG_OPTIONS
+        super().__init__(self.downloader.stdout, pipe=True, before_options="-nostdin", options=options)
+
+    def cleanup(self) -> None:
+        super().cleanup()
+        code = self.downloader.poll()
+        if code is None:
+            self.downloader.kill()
+        elif code != 0:
+            err = (self.downloader.stderr.read() or b"").decode(errors="ignore").strip()
+            log.warning("yt-dlp failed (%s): %s", code, err[-300:])
+        try:
+            self.downloader.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 # ─── Плеєр одного сервера ───────────────────────────────────────────────────
@@ -309,25 +329,11 @@ class GuildPlayer:
 
                 track = self.current
                 assert track is not None
-                try:
-                    stream = await resolve_stream(track)
-                except Exception as e:  # noqa: BLE001
-                    log.warning("resolve failed for %s: %s", track.url, e)
-                    stream = None
-                if not stream:
-                    await self._notice(f"⚠️ Не вдалося відтворити **{clean(track.title)}** — пропускаю.")
-                    self.current = None
-                    continue
-
                 vc = self.vc
                 if not vc or not vc.is_connected():
                     return
 
-                before = FFMPEG_BEFORE + (f" -ss {seek}" if seek else "")
-                source = discord.PCMVolumeTransformer(
-                    discord.FFmpegPCMAudio(stream, before_options=before, options=FFMPEG_OPTIONS),
-                    volume=self.volume,
-                )
+                source = discord.PCMVolumeTransformer(YtdlpSource(track.url, seek or 0), volume=self.volume)
                 self._started = time.monotonic()
                 self._offset = float(seek or 0)
                 self._paused_at = self._paused_total = 0.0
@@ -339,6 +345,13 @@ class GuildPlayer:
 
                 if self._seek_to is not None:
                     continue  # той самий трек з нової позиції
+                failed = (
+                    time.monotonic() - self._started < 3
+                    and not self._skipped and not self._went_back and self.vc
+                )
+                if failed:
+                    await self._notice(f"⚠️ Не вдалося відтворити **{clean(track.title)}** — пропускаю.")
+                    self._skipped = True  # щоб «повтор треку» не зациклився на битому треку
                 self._finish_track(track)
         except asyncio.CancelledError:
             raise
