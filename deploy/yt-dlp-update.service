@@ -1,0 +1,8 @@
+[Unit]
+Description=Update yt-dlp for the music bot
+
+[Service]
+Type=oneshot
+User=musicbot
+ExecStart=/opt/music-bot/venv/bin/pip install -q -U "yt-dlp[default]"
+ExecStartPost=+/bin/systemctl try-restart musicbot

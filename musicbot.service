@@ -1,0 +1,17 @@
+[Unit]
+Description=Discord Music Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=musicbot
+WorkingDirectory=/opt/music-bot
+EnvironmentFile=/opt/music-bot/.env
+Environment=PATH=/opt/music-bot/venv/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/music-bot/venv/bin/python bot.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

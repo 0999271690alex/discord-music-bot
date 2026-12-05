@@ -1,84 +1,74 @@
 # Discord Music Bot
 
-Discord бот для відтворення музики з YouTube у голосових каналах. Підтримує черги, плейлисти, керування гучністю та інше.
+Музичний бот для Discord: грає з YouTube, YouTube Music і SoundCloud (треки, плейлисти,
+пошук за назвою). Посилання Spotify (трек, альбом, плейлист) теж приймає: Spotify звук
+не віддає (DRM), тому бот бере назву й виконавця і знаходить пісню на YouTube.
+Ключ Spotify API не потрібен; з плейлиста Spotify береться до ~100 перших треків.
 
-## Можливості
+## Як виглядає в чаті
 
-- Відтворення треків з YouTube за URL або назвою
-- Підтримка плейлистів — додає всі треки одразу
-- Черга з відображенням позицій і тривалості
-- Перемішування, очищення, видалення окремих треків
-- Пауза, продовження, пропуск, регулювання гучності
-- Embed-повідомлення з обкладинкою та тривалістю треку
-- Slash-команди (`/play`, `/queue` і т.д.)
-- Автоматичне перепідключення до стріму при обриві
+- **Один пульт на сервер.** Повідомлення з обкладинкою, прогресом і кнопками
+  оновлюється на місці, а не спамить новим повідомленням на кожен трек.
+  Якщо пульт загубився вгорі чату, з наступним треком він сам переїжджає вниз
+  (або одразу — командою `/nowplaying`).
+- **Тихі відповіді.** Відповіді на `/skip`, `/volume` тощо бачить лише той, хто натиснув.
+- «Додано в чергу» видно всім, але повідомлення зникає через 15 секунд.
+
+Кнопки пульта: ⏮️ ⏯️ ⏭️ ⏹️ · 🔁 повтор · 🔀 перемішати · 🔉 🔊 гучність · 📜 черга.
+Працюють і після перезапуску бота; керувати можуть лише ті, хто в голосовому каналі з ботом.
 
 ## Команди
 
-| Команда | Опис |
+| Команда | Що робить |
 |---|---|
-| `/play <назва або URL>` | Грати трек або додати до черги |
-| `/queue` | Показати чергу (перші 15 треків) |
-| `/nowplaying` | Показати поточний трек |
-| `/skip` | Пропустити поточний трек |
-| `/pause` | Поставити на паузу |
-| `/resume` | Продовжити відтворення |
-| `/stop` | Зупинити і відключити бота з каналу |
-| `/shuffle` | Перемішати чергу |
-| `/clear` | Очистити чергу |
-| `/volume <0–100>` | Змінити гучність |
-| `/remove <номер>` | Видалити трек з черги за номером |
+| `/play <назва або посилання>` | Грати або додати в чергу (YouTube, SoundCloud, Spotify; плейлисти теж) |
+| `/pause` | Пауза / продовжити |
+| `/skip`, `/previous` | Наступний / попередній трек |
+| `/seek 1:30` | Перемотати |
+| `/loop` | Повтор: вимкнено / трек / черга |
+| `/volume 0–150` | Гучність (зберігається між треками) |
+| `/queue` | Черга з гортанням сторінок |
+| `/shuffle`, `/remove <№>`, `/clear` | Керування чергою |
+| `/nowplaying` | Перенести пульт вниз чату |
+| `/stop` | Зупинити й вийти з каналу |
+| `/help` | Інструкція для користувачів (бачиш лише ти) |
+| `/info` | Про бота: джерела музики, як працює, посилання на GitHub |
 
-## Вимоги
+Бот сам виходить, якщо черга порожня 5 хвилин або в каналі нікого не лишилось 1 хвилину.
 
-- Python 3.10+
-- FFmpeg
-- Бібліотеки: `discord.py[voice]`, `yt-dlp`, `PyNaCl`
+## Запуск локально
 
-## Встановлення
-
-```bash
-git clone https://github.com/your-username/discord-music-bot.git
-cd discord-music-bot
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-```
-
-## Запуск
+Потрібні Python 3.10+, FFmpeg і [Deno](https://deno.com) (його використовує yt-dlp для YouTube).
 
 ```bash
-export DISCORD_TOKEN="ваш_токен_тут"
-python3 bot.py
+python -m venv venv
+venv/bin/pip install -r requirements.txt   # Windows: venv\Scripts\pip
+cp .env.example .env                       # і впиши DISCORD_TOKEN
+venv/bin/python bot.py
 ```
 
-Бот автоматично синхронізує slash-команди при запуску.
+## Сервер (Proxmox LXC, Debian 12)
 
-## Деплой на сервер (Proxmox LXC)
+Перше встановлення — від root у контейнері:
 
-Детальна інструкція з налаштування на Proxmox LXC контейнер описана у [SETUP.md](SETUP.md).
-
-Коротко:
-1. Створити Ubuntu 22.04 LXC контейнер (512 MB RAM, 4 GB диск)
-2. Встановити `python3`, `ffmpeg`, `git`
-3. Скопіювати файли та налаштувати virtualenv
-4. Вставити токен і запустити через `systemd`
-
-## Отримання токена бота
-
-1. Зайди на [discord.com/developers/applications](https://discord.com/developers/applications)
-2. New Application → Bot → Reset Token → скопіюй токен
-3. Увімкни інтенти: **Server Members Intent**, **Message Content Intent**
-4. OAuth2 → URL Generator → scopes: `bot`, `applications.commands`
-5. Дозволи: `Connect`, `Speak`, `Send Messages`, `Embed Links`
-6. Запроси бота на сервер через згенерований URL
-
-## Структура проекту
-
+```bash
+curl -fsSL https://raw.githubusercontent.com/0999271690alex/discord-music-bot/main/deploy/install.sh | bash
+nano /opt/music-bot/.env        # DISCORD_TOKEN=...
+systemctl start musicbot
+journalctl -u musicbot -f       # логи
 ```
-discord-music-bot/
-├── bot.py                  # Основний файл бота
-├── requirements.txt        # Залежності
-├── discord-bot.service     # Systemd unit для автозапуску
-└── SETUP.md                # Інструкція деплою на Proxmox
+
+Оновлення після `git push`:
+
+```bash
+/opt/music-bot/deploy/update.sh
 ```
+
+yt-dlp оновлюється автоматично щодня о 05:00 (YouTube часто ламає старі версії).
+
+## Налаштування бота в Discord Developer Portal
+
+1. https://discord.com/developers/applications → New Application → Bot → Reset Token.
+2. Privileged intents **не потрібні**.
+3. OAuth2 → URL Generator: scopes `bot`, `applications.commands`;
+   права: View Channels, Send Messages, Embed Links, Read Message History, Connect, Speak.
