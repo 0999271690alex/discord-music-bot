@@ -806,7 +806,7 @@ bot = MusicBot(command_prefix=commands.when_mentioned, intents=intents, help_com
 @bot.event
 async def on_ready():
     log.info("logged in as %s (%s guilds)", bot.user, len(bot.guilds))
-    await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.listening, name="/play"))
+    await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.listening, name="/play · /help"))
 
 
 @bot.event
@@ -1028,6 +1028,60 @@ async def clear_cmd(interaction: discord.Interaction):
     player.queue.clear()
     await reply(interaction, "🧹 Чергу очищено.")
     await player.update_panel()
+
+
+HELP_START = (
+    "## 🎧 Як користуватись ботом\n"
+    "1. Зайди в **голосовий канал**.\n"
+    "2. Напиши `/play` і назву пісні або посилання з YouTube.\n"
+    "-# Приклади: `/play lofi hip hop` · `/play https://youtu.be/…` · посилання на плейлист теж працює\n"
+    "3. З'явиться **пульт** — керуй музикою кнопками під ним."
+)
+HELP_BUTTONS = (
+    "### 🎛️ Кнопки пульта\n"
+    "⏮️ попередній  ·  ⏸️ пауза / ▶️ далі  ·  ⏭️ наступний\n"
+    "🔁 повтор: вимк. → 🔂 трек → 🔁 черга  ·  🔀 перемішати\n"
+    "🔉 🔊 гучність ±10%  ·  📜 **Черга** — список треків  ·  ⏹️ **Стоп** — вийти з каналу\n"
+    "-# Керувати можуть лише ті, хто в одному голосовому каналі з ботом."
+)
+HELP_COMMANDS = (
+    "### ⌨️ Команди\n"
+    "`/play` — грати або додати в чергу\n"
+    "`/pause` — пауза / продовжити\n"
+    "`/skip` · `/previous` — наступний / попередній трек\n"
+    "`/seek 1:30` — перемотати на потрібний момент\n"
+    "`/loop` — повтор: вимкнено / трек / вся черга\n"
+    "`/volume 80` — гучність 0–150%\n"
+    "`/queue` — показати чергу\n"
+    "`/shuffle` · `/remove 3` · `/clear` — перемішати / прибрати №3 / очистити чергу\n"
+    "`/nowplaying` — перенести пульт вниз чату\n"
+    "`/stop` — зупинити й вийти з каналу"
+)
+HELP_TIPS = (
+    "-# 💡 Бот сам вийде, якщо 5 хв нічого не грає або 1 хв у каналі нікого немає. "
+    "Якщо пульт загубився вгорі чату — `/nowplaying`."
+)
+
+
+class HelpLayout(discord.ui.LayoutView):
+    def __init__(self):
+        super().__init__(timeout=None)
+        sep = discord.ui.Separator
+        self.add_item(discord.ui.Container(
+            discord.ui.TextDisplay(HELP_START),
+            sep(),
+            discord.ui.TextDisplay(HELP_BUTTONS),
+            sep(),
+            discord.ui.TextDisplay(HELP_COMMANDS),
+            sep(),
+            discord.ui.TextDisplay(HELP_TIPS),
+            accent_color=ACCENT,
+        ))
+
+
+@bot.tree.command(name="help", description="Як користуватись музичним ботом")
+async def help_cmd(interaction: discord.Interaction):
+    await interaction.response.send_message(view=HelpLayout(), ephemeral=True)
 
 
 @bot.tree.error
