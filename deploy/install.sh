@@ -6,7 +6,7 @@ BRANCH="${BRANCH:-main}"
 DIR=/opt/music-bot
 
 apt-get update
-apt-get install -y python3 python3-venv ffmpeg git curl unzip ca-certificates
+apt-get install -y python3 python3-venv ffmpeg git curl unzip ca-certificates sudo
 
 # Deno — JS-рушій, без якого свіжий yt-dlp не розшифровує YouTube
 if ! command -v deno >/dev/null; then
