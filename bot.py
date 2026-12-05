@@ -47,12 +47,12 @@ IDLE_TIMEOUT = int(os.getenv("IDLE_TIMEOUT", "300"))         # с без тре�
 ALONE_TIMEOUT = int(os.getenv("ALONE_TIMEOUT", "60"))        # с сам у каналі → вихід
 PLAYLIST_LIMIT = int(os.getenv("PLAYLIST_LIMIT", "200"))
 OPUS_BITRATE = int(os.getenv("OPUS_BITRATE", "192"))            # кбіт/с, що бот шле в Discord
-PROGRESS_INTERVAL = 10                                       # с між оновленнями пульта
+PROGRESS_INTERVAL = 5                                        # с між оновленнями пульта
 NOTICE_TTL = 15                                              # с життя «Додано…»
 
 ACCENT = 0xFF4D6D
 MUTED = 0x2B2D31
-BAR_LEN = 20
+BAR_LEN = 24
 
 YTDL_BASE = {
     "format": "bestaudio/best",
@@ -135,8 +135,15 @@ class Track:
             else:
                 url = raw
         if d.get("id") and "youtu" in url:
-            # mqdefault — 16:9 без чорних смуг (hqdefault 4:3 має їх «вшитими»)
-            thumb = f"https://i.ytimg.com/vi/{d['id']}/mqdefault.jpg"
+            # Найбільша 16:9-обкладинка зі списку (hq720 тощо); hqdefault 4:3 має «вшиті» чорні смуги.
+            wide = [
+                t for t in d.get("thumbnails") or []
+                if t.get("width") and t.get("height") and t["width"] / t["height"] > 1.7
+            ]
+            thumb = (
+                max(wide, key=lambda t: t["width"])["url"]
+                if wide else f"https://i.ytimg.com/vi/{d['id']}/mqdefault.jpg"
+            )
         else:
             thumb = d.get("thumbnail") or ""
             if not thumb and d.get("thumbnails"):
@@ -427,6 +434,17 @@ class GuildPlayer:
                 self.panel = await self.text_channel.send(view=view, allowed_mentions=NO_PINGS)
             except discord.HTTPException as e:
                 log.warning("cannot send panel: %s", e)
+                return
+            await self._delete_stale_panels()
+
+    async def _delete_stale_panels(self) -> None:
+        """Прибрати старі пульти бота (з минулих сесій/перезапусків) у цьому каналі."""
+        try:
+            async for m in self.text_channel.history(limit=50):  # type: ignore[union-attr]
+                if m.author.id == self.bot.user.id and m.components and self.panel and m.id != self.panel.id:
+                    await m.delete()
+        except discord.HTTPException:
+            pass
 
     async def _drop_panel(self) -> None:
         if self.panel:
@@ -587,8 +605,9 @@ async def on_queue(interaction: discord.Interaction) -> None:
     await interaction.response.send_message(embed=view.build_embed(), view=view, ephemeral=True)
 
 
-def _button(emoji: str, custom_id: str, handler, *, style=GREY, disabled: bool = False) -> discord.ui.Button:
-    button = discord.ui.Button(emoji=emoji, style=style, custom_id=custom_id, disabled=disabled)
+def _button(emoji: str, custom_id: str, handler, *, label: str | None = None,
+            style=GREY, disabled: bool = False) -> discord.ui.Button:
+    button = discord.ui.Button(emoji=emoji, label=label, style=style, custom_id=custom_id, disabled=disabled)
 
     async def callback(interaction: discord.Interaction) -> None:
         await handler(interaction)
@@ -614,34 +633,31 @@ class PanelLayout(discord.ui.LayoutView):
         children: list[discord.ui.Item] = []
 
         if t is not None:
-            head = "-# ⏸  НА ПАУЗІ" if paused else "-# 🎶  ЗАРАЗ ГРАЄ"
-            text = f"{head}\n### {t.link}"
-            if t.uploader:
-                text += f"\n{clean(t.uploader, 40)}"
             if t.thumbnail:
-                children.append(
-                    discord.ui.Section(discord.ui.TextDisplay(text), accessory=discord.ui.Thumbnail(t.thumbnail))
-                )
-            else:
-                children.append(discord.ui.TextDisplay(text))
-            children.append(discord.ui.TextDisplay(progress_bar(player.elapsed(), t.duration)))
+                children.append(discord.ui.MediaGallery(discord.MediaGalleryItem(t.thumbnail)))
+            head = "-# ⏸  НА ПАУЗІ" if paused else "-# 🎶  ЗАРАЗ ГРАЄ"
+            sub = " · ".join(x for x in (clean(t.uploader, 40), fmt_time(t.duration) if t.duration else "") if x)
+            children.append(discord.ui.TextDisplay(f"{head}\n## {t.link}" + (f"\n{sub}" if sub else "")))
+
+            elapsed = player.elapsed()
+            bar = progress_bar(elapsed, t.duration)
+            if t.duration and not paused:
+                # Discord сам оновлює цю мітку щосекунди — «живий» таймер без редагувань
+                ends = int(time.time() + max(t.duration - elapsed, 0))
+                bar += f"\n-# ⏱ закінчиться <t:{ends}:R>"
+            elif paused:
+                bar += "\n-# ⏸ на паузі"
+            children.append(discord.ui.TextDisplay(bar))
             children.append(discord.ui.Separator())
 
-            info = []
+            meta = []
             if player.queue:
-                info.append(f"**Далі:** {player.queue[0].link}")
-                info.append(
-                    f"-# У черзі {len(player.queue)} · {fmt_time(player.queue_duration())}"
-                    + (f"  ·  додав <@{t.requester_id}>" if t.requester_id else "")
-                    + f"  ·  {player.status_line()}"
-                )
-            else:
-                info.append(
-                    "-# Черга порожня"
-                    + (f"  ·  додав <@{t.requester_id}>" if t.requester_id else "")
-                    + f"  ·  {player.status_line()}"
-                )
-            children.append(discord.ui.TextDisplay("\n".join(info)))
+                meta.append(f"черга {len(player.queue)} · {fmt_time(player.queue_duration())}")
+            if t.requester_id:
+                meta.append(f"додав <@{t.requester_id}>")
+            meta.append(player.status_line())
+            nxt = f"**Далі:** {player.queue[0].link}\n" if player.queue else ""
+            children.append(discord.ui.TextDisplay(nxt + "-# " + "  ·  ".join(meta)))
         elif player is not None:
             children.append(discord.ui.TextDisplay(
                 "-# ⏹  НІЧОГО НЕ ГРАЄ\n### Черга закінчилась\nДодай ще щось командою `/play`"
@@ -657,15 +673,15 @@ class PanelLayout(discord.ui.LayoutView):
             _button("▶️" if paused else "⏸️", "mb:toggle", on_toggle,
                     style=discord.ButtonStyle.primary, disabled=idle and player is not None),
             _button("⏭️", "mb:skip", on_skip, disabled=idle and player is not None),
-            _button("⏹️", "mb:stop", on_stop, style=discord.ButtonStyle.danger),
-        ))
-        children.append(discord.ui.ActionRow(
             _button(LOOP_EMOJI[player.loop] if player else "🔁", "mb:loop", on_loop,
                     style=discord.ButtonStyle.success if loop_on else GREY),
             _button("🔀", "mb:shuffle", on_shuffle),
+        ))
+        children.append(discord.ui.ActionRow(
             _button("🔉", "mb:voldown", on_vol_down),
             _button("🔊", "mb:volup", on_vol_up),
-            _button("📜", "mb:queue", on_queue),
+            _button("📜", "mb:queue", on_queue, label="Черга"),
+            _button("⏹️", "mb:stop", on_stop, label="Стоп", style=discord.ButtonStyle.danger),
         ))
         accent = MUTED if (paused or idle) else ACCENT
         self.add_item(discord.ui.Container(*children, accent_color=accent))
