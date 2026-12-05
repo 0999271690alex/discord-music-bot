@@ -928,7 +928,7 @@ async def on_app_command_error(interaction: discord.Interaction, error: app_comm
 def main() -> None:
     if not TOKEN:
         raise SystemExit("DISCORD_TOKEN не задано (див. .env.example)")
-    discord.utils.setup_logging(level=logging.INFO)
+    discord.utils.setup_logging(level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO))
     bot.run(TOKEN, log_handler=None)
 
 
