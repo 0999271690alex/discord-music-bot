@@ -6,13 +6,16 @@
 """
 
 import asyncio
+import json
 import logging
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 from collections import deque
 from dataclasses import dataclass
 
@@ -122,6 +125,7 @@ class Track:
     thumbnail: str = ""
     uploader: str = ""
     requester_id: int = 0
+    query: str = ""   # для Spotify: що шукати на YouTube; порожньо = вже знайдено
 
     @classmethod
     def from_info(cls, d: dict, requester_id: int) -> "Track":
@@ -162,7 +166,87 @@ class Track:
         return f"[{clean(self.title)}]({self.url})"
 
 
+SPOTIFY_RE = re.compile(
+    r"(?:open\.spotify\.com/(?:intl-[\w-]+/)?(?:embed/)?|spotify:)(track|album|playlist)[/:]([A-Za-z0-9]{22})"
+)
+
+
+def _http_get(url: str) -> tuple[str, str]:
+    """GET → (кінцева адреса після редиректів, текст)."""
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "en"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return resp.geturl(), resp.read().decode("utf-8", "replace")
+
+
+def spotify_tracks(query: str, requester_id: int) -> list[Track] | None:
+    """Spotify-посилання → треки з назвою й виконавцем (звук потім шукаємо на YouTube).
+
+    Звук зі Spotify брати не можна (DRM), а назви віддає публічна embed-сторінка,
+    тож ключ API не потрібен. None — це не Spotify-посилання.
+    """
+    if "spotify.link/" in query or "spotify.app.link/" in query:
+        query = _http_get(query)[0]  # коротке посилання з телефона → повне
+    m = SPOTIFY_RE.search(query)
+    if not m:
+        return None
+    kind, sid = m.groups()
+    html = _http_get(f"https://open.spotify.com/embed/{kind}/{sid}")[1]
+    data = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', html, re.S)
+    if not data:
+        raise RuntimeError("Spotify: не знайшов даних на сторінці")
+    entity = json.loads(data.group(1))["props"]["pageProps"]["state"]["data"]["entity"]
+
+    if kind == "track":
+        items = [{
+            "uri": entity.get("uri", ""),
+            "title": entity.get("name") or entity.get("title") or "",
+            "subtitle": ", ".join(a["name"] for a in entity.get("artists") or []),
+            "duration": entity.get("duration") or 0,
+        }]
+    else:
+        items = entity.get("trackList") or []
+
+    tracks = []
+    for it in items[:PLAYLIST_LIMIT]:
+        title = (it.get("title") or "").strip()
+        if not title:
+            continue
+        artist = (it.get("subtitle") or "").replace("\xa0", " ").strip()
+        tid = (it.get("uri") or "").rsplit(":", 1)[-1]
+        tracks.append(Track(
+            title=f"{artist.split(',')[0]} — {title}" if artist else title,
+            url=f"https://open.spotify.com/track/{tid}" if tid else query,
+            duration=int((it.get("duration") or 0) / 1000),
+            uploader=artist,
+            requester_id=requester_id,
+            query=f"{artist} - {title}" if artist else title,
+        ))
+    return tracks
+
+
+def resolve_on_youtube(track: Track) -> bool:
+    """Блокуюче: знайти Spotify-трек на YouTube і підставити його адресу."""
+    if not track.query:
+        return True
+    info = ytdl(extract_flat=True).extract_info(f"ytsearch1:{track.query}", download=False)
+    entries = [e for e in (info or {}).get("entries") or [] if e]
+    if not entries:
+        return False
+    found = Track.from_info(entries[0], track.requester_id)
+    track.url, track.thumbnail, track.query = found.url, found.thumbnail, ""
+    track.duration = track.duration or found.duration
+    return True
+
+
 async def search_tracks(query: str, requester_id: int) -> list[Track]:
+    spotify = await asyncio.to_thread(spotify_tracks, query, requester_id)
+    if spotify is not None:
+        if len(spotify) == 1:
+            # один трек — шукаємо одразу, щоб відповідь і обкладинка були правильні
+            if not await asyncio.to_thread(resolve_on_youtube, spotify[0]):
+                return []
+        return spotify
+
     def run():
         if query.startswith(("http://", "https://")):
             return ytdl(extract_flat="in_playlist").extract_info(query, download=False)
@@ -365,6 +449,17 @@ class GuildPlayer:
                 if not vc or not vc.is_connected():
                     return
 
+                if track.query:  # Spotify-трек, який ще не знайшли на YouTube
+                    try:
+                        found = await asyncio.to_thread(resolve_on_youtube, track)
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("youtube lookup failed for %r: %s", track.query, e)
+                        found = False
+                    if not found:
+                        await self._notice(f"⚠️ Не знайшов на YouTube **{clean(track.title)}** — пропускаю.")
+                        self._finish_track(track, failed=True)
+                        continue
+
                 raw = YtdlpSource(track.url, seek or 0)
                 self.loading = True
                 self._started = 0.0
@@ -397,6 +492,7 @@ class GuildPlayer:
 
                 await self.update_panel()
                 self._ensure_progress()
+                self._prefetch_next()
                 await self._next.wait()
 
                 if self._seek_to is not None:
@@ -507,6 +603,20 @@ class GuildPlayer:
         except discord.HTTPException:
             return True
         return self.panel is not None and self.panel.id in ids
+
+    def _prefetch_next(self) -> None:
+        """Поки грає трек, заздалегідь знайти наступний Spotify-трек на YouTube."""
+        if not self.queue or not self.queue[0].query:
+            return
+        nxt = self.queue[0]
+
+        async def go():
+            try:
+                await asyncio.to_thread(resolve_on_youtube, nxt)
+            except Exception as e:  # noqa: BLE001
+                log.debug("prefetch failed for %r: %s", nxt.query, e)
+
+        self._prefetch_task = asyncio.create_task(go())  # тримаємо посилання, щоб GC не прибив
 
     def _ensure_progress(self) -> None:
         if self._progress_task and not self._progress_task.done():
@@ -839,7 +949,7 @@ def in_my_voice(interaction: discord.Interaction) -> str | None:
 
 
 @bot.tree.command(name="play", description="Грати трек або плейлист (назва чи посилання)")
-@app_commands.describe(query="Назва треку, YouTube-посилання або плейлист")
+@app_commands.describe(query="Назва треку або посилання (YouTube, SoundCloud, Spotify), плейлист теж")
 @app_commands.guild_only()
 async def play_cmd(interaction: discord.Interaction, query: str):
     voice = getattr(interaction.user, "voice", None)
@@ -1033,8 +1143,9 @@ async def clear_cmd(interaction: discord.Interaction):
 HELP_START = (
     "## 🎧 Як користуватись ботом\n"
     "1. Зайди в **голосовий канал**.\n"
-    "2. Напиши `/play` і назву пісні або посилання з YouTube.\n"
-    "-# Приклади: `/play lofi hip hop` · `/play https://youtu.be/…` · посилання на плейлист теж працює\n"
+    "2. Напиши `/play` і назву пісні або посилання з YouTube, SoundCloud чи Spotify.\n"
+    "-# Приклади: `/play lofi hip hop` · `/play https://youtu.be/…` · `/play https://open.spotify.com/…` · плейлисти й альбоми теж працюють\n"
+    "-# Spotify сам звук не віддає, тож бот знаходить ту саму пісню на YouTube\n"
     "3. З'явиться **пульт** — керуй музикою кнопками під ним."
 )
 HELP_BUTTONS = (
