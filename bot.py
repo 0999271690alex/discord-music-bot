@@ -749,7 +749,7 @@ async def play_cmd(interaction: discord.Interaction, query: str):
         return
 
     if not vc:
-        vc = await voice.channel.connect(self_deaf=True)
+        vc = await voice.channel.connect()
     elif vc.channel != voice.channel:
         await vc.move_to(voice.channel)
 
