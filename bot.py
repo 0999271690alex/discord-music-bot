@@ -12,6 +12,7 @@ import os
 import random
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -54,6 +55,7 @@ PROGRESS_INTERVAL = max(2, int(os.getenv("PROGRESS_INTERVAL", "2")))  # с мі�
 NOTICE_TTL = 15                                              # с життя «Додано…»
 REPO_URL = os.getenv("REPO_URL", "https://github.com/0999271690alex/discord-music-bot")
 BOT_STARTED = time.time()
+PLAYS_DB = os.getenv("PLAYS_DB", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "plays.db"))
 
 ACCENT = 0xFF4D6D
 MUTED = 0x2B2D31
@@ -115,6 +117,52 @@ def progress_bar(elapsed: float, total: int) -> str:
 def ytdl(**extra) -> yt_dlp.YoutubeDL:
     # Новий екземпляр на кожен виклик: YoutubeDL не потокобезпечний.
     return yt_dlp.YoutubeDL({**YTDL_BASE, **extra})
+
+
+# ─── Історія відтворень ─────────────────────────────────────────────────────
+# Що грало й хто ставив; цю базу (лише читання) бере бот-монітор для /music і ролі «Діджей з району».
+
+class PlaysLog:
+    def __init__(self, path: str):
+        self.db: sqlite3.Connection | None = None
+        try:
+            os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+            os.umask(0o022)  # монітор (інший користувач) має читати файл
+            self.db = sqlite3.connect(path, isolation_level=None)
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS plays (id INTEGER PRIMARY KEY, guild_id INTEGER, user_id INTEGER,"
+                " title TEXT, url TEXT, uploader TEXT, duration INTEGER, started REAL,"
+                " played INTEGER DEFAULT 0, skipped INTEGER DEFAULT 0)"
+            )
+            self.db.execute("CREATE INDEX IF NOT EXISTS plays_g ON plays(guild_id, started)")
+        except Exception:  # noqa: BLE001 — статистика не повинна ламати музику
+            log.exception("plays db unavailable: %s", path)
+            self.db = None
+
+    def start(self, guild_id: int, t: "Track") -> int | None:
+        if not self.db:
+            return None
+        try:
+            return self.db.execute(
+                "INSERT INTO plays (guild_id, user_id, title, url, uploader, duration, started)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (guild_id, t.requester_id, t.title, t.url, t.uploader, t.duration, int(time.time())),
+            ).lastrowid
+        except Exception:  # noqa: BLE001
+            log.exception("plays insert failed")
+            return None
+
+    def finish(self, play_id: int | None, played: float, skipped: bool) -> None:
+        if not self.db or not play_id:
+            return
+        try:
+            self.db.execute("UPDATE plays SET played=?, skipped=? WHERE id=?",
+                            (int(max(played, 0)), int(skipped), play_id))
+        except Exception:  # noqa: BLE001
+            log.exception("plays update failed")
+
+
+PLAYS = PlaysLog(PLAYS_DB)
 
 
 # ─── Треки ──────────────────────────────────────────────────────────────────
@@ -348,6 +396,7 @@ class GuildPlayer:
         self._seek_to: int | None = None
         self._skipped = False
         self._went_back = False
+        self._play_id: int | None = None
 
     # — стан —
 
@@ -491,6 +540,8 @@ class GuildPlayer:
                     source, after=self._after, bitrate=OPUS_BITRATE,
                     signal_type="music", expected_packet_loss=0.02,
                 )
+                if seek is None:
+                    self._play_id = PLAYS.start(self.guild.id, track)
 
                 await self.update_panel()
                 self._ensure_progress()
@@ -506,8 +557,12 @@ class GuildPlayer:
                 if failed:
                     await self._notice(f"⚠️ Не вдалося відтворити **{clean(track.title)}** — пропускаю.")
                     self._skipped = True  # щоб «повтор треку» не зациклився на битому треку
+                PLAYS.finish(self._play_id, self.elapsed(), self._skipped and not failed)
+                self._play_id = None
                 self._finish_track(track)
         except asyncio.CancelledError:
+            PLAYS.finish(self._play_id, self.elapsed(), True)  # /stop або вихід посеред треку
+            self._play_id = None
             raise
         except Exception:  # noqa: BLE001
             log.exception("player loop crashed in guild %s", self.guild.id)
