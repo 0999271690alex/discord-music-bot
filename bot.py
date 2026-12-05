@@ -134,9 +134,13 @@ class Track:
                 url = f"https://www.youtube.com/watch?v={d['id']}"
             else:
                 url = raw
-        thumb = d.get("thumbnail") or ""
-        if not thumb and d.get("thumbnails"):
-            thumb = d["thumbnails"][-1].get("url", "")
+        if d.get("id") and "youtu" in url:
+            # mqdefault — 16:9 без чорних смуг (hqdefault 4:3 має їх «вшитими»)
+            thumb = f"https://i.ytimg.com/vi/{d['id']}/mqdefault.jpg"
+        else:
+            thumb = d.get("thumbnail") or ""
+            if not thumb and d.get("thumbnails"):
+                thumb = d["thumbnails"][-1].get("url", "")
         return cls(
             title=d.get("title") or "Без назви",
             url=url,
@@ -398,73 +402,42 @@ class GuildPlayer:
 
     # — пульт —
 
-    def build_embed(self) -> discord.Embed:
-        t = self.current
-        if t is None:
-            e = discord.Embed(
-                description="**Черга закінчилась.**\nДодай ще щось командою `/play`.",
-                color=MUTED,
-            )
-            e.set_author(name="⏹  Нічого не грає")
-            e.set_footer(text=self._footer())
-            return e
-
-        desc = f"### {t.link}"
-        if t.uploader:
-            desc += f"\n{clean(t.uploader, 40)}"
-        desc += f"\n\n{progress_bar(self.elapsed(), t.duration)}"
-        e = discord.Embed(description=desc, color=MUTED if self.paused else ACCENT)
-        e.set_author(name="⏸  На паузі" if self.paused else "🎶  Зараз грає")
-        if t.thumbnail:
-            e.set_thumbnail(url=t.thumbnail)
-
-        nxt = self.queue[0].link if self.queue else "—"
-        e.add_field(name="Далі", value=nxt, inline=True)
-        e.add_field(
-            name="У черзі",
-            value=f"{len(self.queue)} · {fmt_time(self.queue_duration())}" if self.queue else "порожньо",
-            inline=True,
-        )
-        if t.requester_id:
-            e.add_field(name="Додав", value=f"<@{t.requester_id}>", inline=True)
-        e.set_footer(text=self._footer())
-        return e
-
-    def _footer(self) -> str:
-        return f"🔊 {round(self.volume * 100)}%   ·   {LOOP_EMOJI[self.loop]} повтор: {LOOP_LABEL[self.loop]}"
+    def status_line(self) -> str:
+        return f"🔊 {round(self.volume * 100)}%  ·  {LOOP_EMOJI[self.loop]} повтор: {LOOP_LABEL[self.loop]}"
 
     async def update_panel(self, new_track: bool = False) -> None:
         if not self.text_channel:
             return
         async with self._panel_lock:
-            embed, view = self.build_embed(), PanelView(self)
+            view = PanelLayout(self)
             if self.panel and new_track and not await self._panel_is_recent():
                 # пульт загубився вгорі чату — переносимо його вниз
-                try:
-                    await self.panel.delete()
-                except discord.HTTPException:
-                    pass
-                self.panel = None
+                await self._drop_panel()
             if self.panel:
                 try:
-                    await self.panel.edit(embed=embed, view=view)
+                    await self.panel.edit(view=view, allowed_mentions=NO_PINGS)
                     return
                 except discord.NotFound:
                     self.panel = None
-                except discord.HTTPException:
-                    return
+                except discord.HTTPException as e:
+                    # напр. старий пульт-ембед не можна перетворити — шлемо новий
+                    log.info("panel edit failed (%s), reposting", e)
+                    await self._drop_panel()
             try:
-                self.panel = await self.text_channel.send(embed=embed, view=view)
+                self.panel = await self.text_channel.send(view=view, allowed_mentions=NO_PINGS)
             except discord.HTTPException as e:
                 log.warning("cannot send panel: %s", e)
 
-    async def repost_panel(self) -> None:
+    async def _drop_panel(self) -> None:
         if self.panel:
             try:
                 await self.panel.delete()
             except discord.HTTPException:
                 pass
             self.panel = None
+
+    async def repost_panel(self) -> None:
+        await self._drop_panel()
         await self.update_panel()
 
     async def _panel_is_recent(self) -> bool:
@@ -523,9 +496,11 @@ class GuildPlayer:
             vc.stop()
             await vc.disconnect(force=True)
         if self.panel:
-            e = discord.Embed(description=reason or "⏹ Відтворення зупинено.", color=MUTED)
             try:
-                await self.panel.edit(embed=e, view=None)
+                await self.panel.edit(
+                    view=PanelLayout(final_text=reason or "⏹ Відтворення зупинено."),
+                    allowed_mentions=NO_PINGS,
+                )
             except discord.HTTPException:
                 pass
             self.panel = None
@@ -546,19 +521,154 @@ def get_player(guild: discord.Guild) -> GuildPlayer:
 GREY = discord.ButtonStyle.secondary
 
 
-class PanelView(discord.ui.View):
-    """Постійні кнопки: працюють і після перезапуску бота (custom_id)."""
+NO_PINGS = discord.AllowedMentions.none()
 
-    def __init__(self, player: GuildPlayer | None = None):
+
+async def _redraw(interaction: discord.Interaction) -> None:
+    player = get_player(interaction.guild)
+    if interaction.message and player.panel and interaction.message.id == player.panel.id:
+        await interaction.response.edit_message(view=PanelLayout(player), allowed_mentions=NO_PINGS)
+    else:
+        await interaction.response.defer()
+        await player.update_panel()
+
+
+async def on_prev(interaction: discord.Interaction) -> None:
+    if not get_player(interaction.guild).previous():
+        await interaction.response.send_message("Немає попереднього треку.", ephemeral=True)
+        return
+    await interaction.response.defer()
+
+
+async def on_toggle(interaction: discord.Interaction) -> None:
+    player = get_player(interaction.guild)
+    player.resume() if player.paused else player.pause()
+    await _redraw(interaction)
+
+
+async def on_skip(interaction: discord.Interaction) -> None:
+    get_player(interaction.guild).skip()
+    await interaction.response.defer()
+
+
+async def on_stop(interaction: discord.Interaction) -> None:
+    await interaction.response.defer()
+    await get_player(interaction.guild).destroy(f"⏹ Зупинив {interaction.user.mention}")
+
+
+async def on_loop(interaction: discord.Interaction) -> None:
+    get_player(interaction.guild).cycle_loop()
+    await _redraw(interaction)
+
+
+async def on_shuffle(interaction: discord.Interaction) -> None:
+    player = get_player(interaction.guild)
+    if len(player.queue) < 2:
+        await interaction.response.send_message("Нема чого перемішувати.", ephemeral=True)
+        return
+    player.shuffle()
+    await _redraw(interaction)
+
+
+async def on_vol_down(interaction: discord.Interaction) -> None:
+    player = get_player(interaction.guild)
+    player.set_volume(round(player.volume - 0.1, 2))
+    await _redraw(interaction)
+
+
+async def on_vol_up(interaction: discord.Interaction) -> None:
+    player = get_player(interaction.guild)
+    player.set_volume(round(player.volume + 0.1, 2))
+    await _redraw(interaction)
+
+
+async def on_queue(interaction: discord.Interaction) -> None:
+    view = QueueView(get_player(interaction.guild))
+    await interaction.response.send_message(embed=view.build_embed(), view=view, ephemeral=True)
+
+
+def _button(emoji: str, custom_id: str, handler, *, style=GREY, disabled: bool = False) -> discord.ui.Button:
+    button = discord.ui.Button(emoji=emoji, style=style, custom_id=custom_id, disabled=disabled)
+
+    async def callback(interaction: discord.Interaction) -> None:
+        await handler(interaction)
+
+    button.callback = callback
+    return button
+
+
+class PanelLayout(discord.ui.LayoutView):
+    """Пульт на Components V2: обкладинка, текст і кнопки в одному блоці.
+
+    Кнопки мають сталі custom_id, тому працюють і після перезапуску бота.
+    """
+
+    def __init__(self, player: GuildPlayer | None = None, *, final_text: str | None = None):
         super().__init__(timeout=None)
-        if player:
-            self.toggle_btn.emoji = "▶️" if player.paused else "⏸️"
-            self.prev_btn.disabled = not player.history
-            self.loop_btn.emoji = LOOP_EMOJI[player.loop]
-            self.loop_btn.style = discord.ButtonStyle.success if player.loop else GREY
-            if player.current is None:
-                for item in (self.toggle_btn, self.skip_btn, self.prev_btn):
-                    item.disabled = True
+        if final_text is not None:
+            self.add_item(discord.ui.Container(discord.ui.TextDisplay(final_text), accent_color=MUTED))
+            return
+
+        t = player.current if player else None
+        paused = bool(player and player.paused)
+        children: list[discord.ui.Item] = []
+
+        if t is not None:
+            head = "-# ⏸  НА ПАУЗІ" if paused else "-# 🎶  ЗАРАЗ ГРАЄ"
+            text = f"{head}\n### {t.link}"
+            if t.uploader:
+                text += f"\n{clean(t.uploader, 40)}"
+            if t.thumbnail:
+                children.append(
+                    discord.ui.Section(discord.ui.TextDisplay(text), accessory=discord.ui.Thumbnail(t.thumbnail))
+                )
+            else:
+                children.append(discord.ui.TextDisplay(text))
+            children.append(discord.ui.TextDisplay(progress_bar(player.elapsed(), t.duration)))
+            children.append(discord.ui.Separator())
+
+            info = []
+            if player.queue:
+                info.append(f"**Далі:** {player.queue[0].link}")
+                info.append(
+                    f"-# У черзі {len(player.queue)} · {fmt_time(player.queue_duration())}"
+                    + (f"  ·  додав <@{t.requester_id}>" if t.requester_id else "")
+                    + f"  ·  {player.status_line()}"
+                )
+            else:
+                info.append(
+                    "-# Черга порожня"
+                    + (f"  ·  додав <@{t.requester_id}>" if t.requester_id else "")
+                    + f"  ·  {player.status_line()}"
+                )
+            children.append(discord.ui.TextDisplay("\n".join(info)))
+        elif player is not None:
+            children.append(discord.ui.TextDisplay(
+                "-# ⏹  НІЧОГО НЕ ГРАЄ\n### Черга закінчилась\nДодай ще щось командою `/play`"
+            ))
+            children.append(discord.ui.TextDisplay(f"-# {player.status_line()}"))
+        else:
+            children.append(discord.ui.TextDisplay("-# 🎶  ПЛЕЄР"))  # шаблон для add_view
+
+        idle = t is None
+        loop_on = bool(player and player.loop)
+        children.append(discord.ui.ActionRow(
+            _button("⏮️", "mb:prev", on_prev, disabled=not (player and player.history)),
+            _button("▶️" if paused else "⏸️", "mb:toggle", on_toggle,
+                    style=discord.ButtonStyle.primary, disabled=idle and player is not None),
+            _button("⏭️", "mb:skip", on_skip, disabled=idle and player is not None),
+            _button("⏹️", "mb:stop", on_stop, style=discord.ButtonStyle.danger),
+        ))
+        children.append(discord.ui.ActionRow(
+            _button(LOOP_EMOJI[player.loop] if player else "🔁", "mb:loop", on_loop,
+                    style=discord.ButtonStyle.success if loop_on else GREY),
+            _button("🔀", "mb:shuffle", on_shuffle),
+            _button("🔉", "mb:voldown", on_vol_down),
+            _button("🔊", "mb:volup", on_vol_up),
+            _button("📜", "mb:queue", on_queue),
+        ))
+        accent = MUTED if (paused or idle) else ACCENT
+        self.add_item(discord.ui.Container(*children, accent_color=accent))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         vc = interaction.guild.voice_client if interaction.guild else None
@@ -570,68 +680,6 @@ class PanelView(discord.ui.View):
             await interaction.response.send_message("Зайди в мій голосовий канал, щоб керувати.", ephemeral=True)
             return False
         return True
-
-    async def _redraw(self, interaction: discord.Interaction) -> None:
-        player = get_player(interaction.guild)
-        if interaction.message and player.panel and interaction.message.id == player.panel.id:
-            await interaction.response.edit_message(embed=player.build_embed(), view=PanelView(player))
-        else:
-            await interaction.response.defer()
-            await player.update_panel()
-
-    @discord.ui.button(emoji="⏮️", style=GREY, custom_id="mb:prev", row=0)
-    async def prev_btn(self, interaction: discord.Interaction, _):
-        if not get_player(interaction.guild).previous():
-            await interaction.response.send_message("Немає попереднього треку.", ephemeral=True)
-            return
-        await interaction.response.defer()
-
-    @discord.ui.button(emoji="⏸️", style=discord.ButtonStyle.primary, custom_id="mb:toggle", row=0)
-    async def toggle_btn(self, interaction: discord.Interaction, _):
-        player = get_player(interaction.guild)
-        player.resume() if player.paused else player.pause()
-        await self._redraw(interaction)
-
-    @discord.ui.button(emoji="⏭️", style=GREY, custom_id="mb:skip", row=0)
-    async def skip_btn(self, interaction: discord.Interaction, _):
-        get_player(interaction.guild).skip()
-        await interaction.response.defer()
-
-    @discord.ui.button(emoji="⏹️", style=discord.ButtonStyle.danger, custom_id="mb:stop", row=0)
-    async def stop_btn(self, interaction: discord.Interaction, _):
-        await interaction.response.defer()
-        await get_player(interaction.guild).destroy(f"⏹ Зупинив {interaction.user.mention}.")
-
-    @discord.ui.button(emoji="🔁", style=GREY, custom_id="mb:loop", row=1)
-    async def loop_btn(self, interaction: discord.Interaction, _):
-        get_player(interaction.guild).cycle_loop()
-        await self._redraw(interaction)
-
-    @discord.ui.button(emoji="🔀", style=GREY, custom_id="mb:shuffle", row=1)
-    async def shuffle_btn(self, interaction: discord.Interaction, _):
-        player = get_player(interaction.guild)
-        if len(player.queue) < 2:
-            await interaction.response.send_message("Нема чого перемішувати.", ephemeral=True)
-            return
-        player.shuffle()
-        await self._redraw(interaction)
-
-    @discord.ui.button(emoji="🔉", style=GREY, custom_id="mb:voldown", row=1)
-    async def vol_down_btn(self, interaction: discord.Interaction, _):
-        player = get_player(interaction.guild)
-        player.set_volume(round(player.volume - 0.1, 2))
-        await self._redraw(interaction)
-
-    @discord.ui.button(emoji="🔊", style=GREY, custom_id="mb:volup", row=1)
-    async def vol_up_btn(self, interaction: discord.Interaction, _):
-        player = get_player(interaction.guild)
-        player.set_volume(round(player.volume + 0.1, 2))
-        await self._redraw(interaction)
-
-    @discord.ui.button(emoji="📜", style=GREY, custom_id="mb:queue", row=1)
-    async def queue_btn(self, interaction: discord.Interaction, _):
-        view = QueueView(get_player(interaction.guild))
-        await interaction.response.send_message(embed=view.build_embed(), view=view, ephemeral=True)
 
 
 class QueueView(discord.ui.View):
@@ -684,13 +732,14 @@ class QueueView(discord.ui.View):
 
 class MusicBot(commands.Bot):
     async def setup_hook(self) -> None:
-        self.add_view(PanelView())
+        self.add_view(PanelLayout())
         synced = await self.tree.sync()
         log.info("synced %d slash commands", len(synced))
 
 
 intents = discord.Intents.default()
-bot = MusicBot(command_prefix=commands.when_mentioned, intents=intents, help_command=None)
+bot = MusicBot(command_prefix=commands.when_mentioned, intents=intents, help_command=None,
+               allowed_mentions=discord.AllowedMentions.none())
 
 
 @bot.event
