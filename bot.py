@@ -963,6 +963,21 @@ class MusicBot(commands.Bot):
         self.add_view(PanelLayout())
         synced = await self.tree.sync()
         log.info("synced %d slash commands", len(synced))
+        self.loop.create_task(self.heartbeat())
+
+    async def heartbeat(self) -> None:
+        """Раз на хвилину пише час у data/alive, поки бот на зв'язку з Discord: зовнішній сторож
+        (voice-monitor/watchdog.py) перезапускає сервіс, якщо файл давно не оновлювався — тобто бот завис."""
+        path = os.getenv("ALIVE_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "alive"))
+        while not self.is_closed():
+            if self.is_ready():
+                try:
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "w") as f:
+                        f.write(str(int(time.time())))
+                except OSError:
+                    log.exception("heartbeat write failed")
+            await asyncio.sleep(60)
 
 
 intents = discord.Intents.default()
