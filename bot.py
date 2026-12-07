@@ -55,6 +55,9 @@ PROGRESS_INTERVAL = max(2, int(os.getenv("PROGRESS_INTERVAL", "2")))  # с мі�
 NOTICE_TTL = 15                                              # с життя «Додано…»
 REPO_URL = os.getenv("REPO_URL", "https://github.com/0999271690alex/discord-music-bot")
 BOT_STARTED = time.time()
+# Канал музики (назва): команди працюють лише там, і там же живе пульт. Порожньо — будь-де.
+MUSIC_CHANNEL = os.getenv("MUSIC_CHANNEL", "music").strip().lstrip("#")
+ANYWHERE = {"help", "info"}                                   # ці команди — у будь-якому каналі
 PLAYS_DB = os.getenv("PLAYS_DB", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "plays.db"))
 
 ACCENT = 0xFF4D6D
@@ -1002,6 +1005,28 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
     player.check_alone()
 
 
+def music_channel(guild: discord.Guild | None) -> discord.TextChannel | None:
+    if not guild or not MUSIC_CHANNEL:
+        return None
+    return discord.utils.get(guild.text_channels, name=MUSIC_CHANNEL)
+
+
+async def only_in_music(interaction: discord.Interaction) -> bool:
+    """Музика — лише в #music, щоб пульт і повідомлення бота не розліталися по всьому серверу."""
+    ch = music_channel(interaction.guild)
+    cmd = interaction.command.name if interaction.command else ""
+    if not ch or cmd in ANYWHERE or interaction.type != discord.InteractionType.application_command:
+        return True
+    here = interaction.channel
+    if here and (here.id == ch.id or getattr(here, "parent_id", None) == ch.id):
+        return True
+    await interaction.response.send_message(f"🎵 Музика керується лише в {ch.mention} — переходь туди 🙂", ephemeral=True)
+    return False
+
+
+bot.tree.interaction_check = only_in_music
+
+
 async def reply(interaction: discord.Interaction, text: str, *, ephemeral: bool = True) -> None:
     if interaction.response.is_done():
         await interaction.followup.send(text, ephemeral=ephemeral)
@@ -1050,7 +1075,7 @@ async def play_cmd(interaction: discord.Interaction, query: str):
         await vc.move_to(voice.channel)
 
     player = get_player(interaction.guild)
-    player.text_channel = interaction.channel
+    player.text_channel = music_channel(interaction.guild) or interaction.channel
     was_idle = player.current is None and not player.queue
     player.queue.extend(tracks)
 
@@ -1125,7 +1150,7 @@ async def nowplaying_cmd(interaction: discord.Interaction):
     player = players.get(interaction.guild_id)
     if not player or not player.current:
         return await reply(interaction, "Нічого не грає.")
-    player.text_channel = interaction.channel
+    player.text_channel = music_channel(interaction.guild) or interaction.channel
     await reply(interaction, "👇 Пульт тут.")
     await player.repost_panel()
 
